@@ -1268,7 +1268,11 @@ The service diffs current relationships:
 - new event -> create `ACTIVE` relationship with `AWAITING_RESPONSE`
 - re-added removed event -> reactivate and reset RSVP to `AWAITING_RESPONSE`
 
-All supplied events must belong to the authenticated wedding.
+All supplied events must belong to the authenticated wedding. Unchanged active relationships retain their current RSVP.
+
+The response includes `guestId`, `eventIds`, and `invitationNeedsResend`. The last field is true when this save changes the active event set for an already-sent active invitation and the resulting set differs from the last-sent set. A save without a ceremony change returns false. The organizer UI uses the save result for its immediate confirmation. On later guest-profile visits it compares the active assignments with the last-sent event IDs for the active invitation. The profile offers the explicit resend review when an email and active ceremonies are available.
+
+Invitation Delivery exposes `ceremoniesChangedSinceLastSend` as a separate indicator alongside the normal delivery status and last-sent date. It does not affect bulk eligibility. Organizer RSVP reads use the new active assignments as soon as the save completes.
 
 ---
 
@@ -1947,6 +1951,8 @@ The service:
 A campaign is immutable in recipient membership once sending starts.
 
 Retrying failures creates a new campaign containing only recipients that are still failed and currently eligible. The retry campaign captures the guest's current email address and invitation state; the source campaign and its historical email snapshots remain unchanged. A single-recipient retry uses the same rule.
+
+For RSVP reminders, a successful reminder after a recipient's failure resolves that failure for retry purposes. The original campaign still displays its historical outcome. It offers Retry only if a failed guest remains eligible, with an active guest record and invitation, a primary email, an active assigned ceremony awaiting a response, and no pending delivery. Creating a retry uses the same criteria. Delivery rechecks guest and invitation access, email, ceremony availability, and later successful reminders. An organizer can start a new manual reminder campaign for an eligible guest on a later occasion.
 
 Provider delivery outcomes are isolated per recipient. One rejected address must not cause another valid recipient in the same application batch to be marked failed.
 

@@ -518,6 +518,10 @@ Invitations will be sent by email in the MVP.
 
 Organizers may retry failed deliveries, revoke invitation access, and restore a revoked invitation. Restoring access must create a new private link; the previously revoked link remains invalid.
 
+When an organizer changes the active ceremonies for a previously sent invitation, the guest's existing private link reflects the new list immediately. Invitation Delivery keeps the Sent badge and last-sent date and shows **Ceremonies changed since last send** when the current ceremony IDs differ from those used in the last successful send. Reordering ceremonies, saving unrelated guest details, or saving the same ceremony set does not trigger the post-save notice.
+
+After saving a changed ceremony list that still differs from the last successful send, the guest details page prompts the organizer to **Resend invitation**. The prompt stays on the guest profile across visits while the ceremony list still differs from the last successful send and the invitation link remains active. This action opens a review for that guest or family before sending. An active ceremony and a recipient email are required to resend. A ceremony change alone does not send an email or add a previously sent invitation to **Eligible to send**. The warning clears when the current list is successfully sent or when the organizer returns to the last-sent set.
+
 The MVP will not include:
 
 - WhatsApp invitations
@@ -547,6 +551,8 @@ Reception — 5 attending
 Guests should only RSVP for events included in their invitation.
 
 Guests may modify their RSVP after initially submitting it.
+
+RSVP progress and expected headcount use the current active guest-to-ceremony assignments. Saving assignment changes updates both immediately, independently of email delivery. Unchanged assignments retain their answers. Removed assignments and their answers stop contributing to active totals, and newly added or re-added ceremonies start awaiting a response. A one-for-one swap of an answered ceremony and a new ceremony leaves the total possible responses unchanged, reduces answered responses by one, and increases awaiting responses by one. The removed ceremony's expected headcount decreases by the recorded attendee count if the guest had accepted. The new ceremony's headcount changes once an attending response is saved.
 
 The RSVP system should not require:
 

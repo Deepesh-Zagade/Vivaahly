@@ -7,6 +7,7 @@ export const GUEST_PAGE_SIZES = [10, 50, 100] as const;
 export type GuestDirectoryNotice =
   | "guest-created"
   | "guest-updated"
+  | "guest-ceremonies-updated"
   | "guest-removed";
 
 export function buildGuestDirectoryHref(

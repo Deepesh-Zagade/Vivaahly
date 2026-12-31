@@ -8,10 +8,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
-vi.mock("next/font/google", () => ({
-  EB_Garamond: () => ({ variable: "font-editorial" }),
-  Plus_Jakarta_Sans: () => ({ variable: "font-interface" }),
-}));
 vi.mock("@/modules/auth/auth.server", () => ({
   getCurrentOrganizer: mocks.getCurrentOrganizer,
 }));

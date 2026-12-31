@@ -5,6 +5,11 @@ import type { DeliveryResult } from "@/modules/guest-invitations/guest-invitatio
 import type { InvitationEmailContext } from "@/modules/guest-invitations/guest-invitation.types";
 import { getAppBaseUrl, getEmailEnvironment } from "@/server/config/env.server";
 import { renderGuestInvitationEmail } from "@/server/providers/resend/guest-invitation-email";
+import {
+  ORGANIZER_INVITATION_LOGO_CONTENT_ID,
+  VIVAAHLY_MARK_PNG_BASE64,
+} from "@/server/providers/resend/organizer-invitation-email-assets";
+import { renderRsvpReminderEmail } from "@/server/providers/resend/rsvp-reminder-email";
 
 export interface GuestInvitationMailer {
   sendBatch(contexts: InvitationEmailContext[]): Promise<DeliveryResult[]>;
@@ -33,17 +38,26 @@ export class ResendGuestInvitationMailer implements GuestInvitationMailer {
     const environment = getEmailEnvironment();
     const appBaseUrl = getAppBaseUrl();
     return mapWithConcurrency(contexts, 8, async (context) => {
-      const email = renderGuestInvitationEmail({
+      const emailInput = {
         ...context,
         invitationUrl: `${appBaseUrl}/i/${encodeURIComponent(context.accessKey)}`,
-        brandMarkUrl: `${appBaseUrl}/brand/vivaahly-mark.png`,
-      });
+        brandMarkUrl: `cid:${ORGANIZER_INVITATION_LOGO_CONTENT_ID}`,
+      };
+      const email = context.campaignType === "RSVP_REMINDER"
+        ? renderRsvpReminderEmail(emailInput)
+        : renderGuestInvitationEmail(emailInput);
       const message = {
         from: environment.RESEND_FROM_EMAIL,
         to: [context.recipientEmail],
         subject: email.subject,
         text: email.text,
         html: email.html,
+        attachments: [{
+          filename: "vivaahly-mark.png",
+          content: VIVAAHLY_MARK_PNG_BASE64,
+          content_type: "image/png",
+          content_id: ORGANIZER_INVITATION_LOGO_CONTENT_ID,
+        }],
       };
       try {
         const response = await fetch("https://api.resend.com/emails", {

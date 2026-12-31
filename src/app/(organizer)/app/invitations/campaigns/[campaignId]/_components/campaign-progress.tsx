@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LoadingSpinner } from "@/components/loading-spinner";
 import { UiIcon } from "@/components/ui-icon";
 import type {
+  EmailCampaignType,
   EmailCampaignRecipientStatus,
   EmailCampaignStatus,
 } from "@/modules/guest-invitations/guest-invitation.types";
@@ -13,11 +14,13 @@ import { RequestTimeoutError, fetchWithTimeout } from "@/shared/http/fetch-with-
 
 export type CampaignDto = {
   id: string;
+  campaignType: EmailCampaignType;
   status: EmailCampaignStatus;
   totalRecipients: number;
   pending: number;
   sent: number;
   failed: number;
+  canRetryFailed: boolean;
   createdByMembershipId: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -184,17 +187,19 @@ export function CampaignProgress({
     ? Math.round(((campaign.sent + campaign.failed) / campaign.totalRecipients) * 100)
     : 0;
   const recipientPageCount = Math.max(1, Math.ceil(recipientTotal / recipientPageSize));
+  const reminder = campaign.campaignType === "RSVP_REMINDER";
+  const returnHref = reminder ? "/app/invitations/rsvp" : "/app/invitations";
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 lg:px-8">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
         <div>
-          <Link href="/app/invitations" className="inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline">
-            <UiIcon name="arrow-left" className="h-4 w-4" /> Back to guest invitations
+          <Link href={returnHref} className="inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline">
+            <UiIcon name="arrow-left" className="h-4 w-4" /> {reminder ? "Back to RSVP responses" : "Back to guest invitations"}
           </Link>
-          <p className="mt-5 text-[11px] font-semibold uppercase tracking-[0.16em] text-secondary">Invitation delivery</p>
+          <p className="mt-5 text-[11px] font-semibold uppercase tracking-[0.16em] text-secondary">{reminder ? "RSVP reminder delivery" : "Invitation delivery"}</p>
           <h1 className="mt-1 font-headline-lg text-[2.25rem] leading-tight text-primary sm:text-[2.8rem]">
-            {completed ? (campaign.failed ? "Delivery completed with issues" : "Delivery completed") : "Sending invitations"}
+            {completed ? (campaign.failed ? "Delivery completed with issues" : "Delivery completed") : reminder ? "Sending RSVP reminders" : "Sending invitations"}
           </h1>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-on-surface-variant">
             {completed
@@ -202,9 +207,9 @@ export function CampaignProgress({
               : "Progress is saved after every batch. You can leave this page and continue later without resending successful emails."}
           </p>
         </div>
-        <Link href="/app/invitations/preview" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-outline-variant bg-white px-4 text-sm font-semibold text-primary hover:bg-surface-container-low">
+        {!reminder ? <Link href="/app/invitations/preview" className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-outline-variant bg-white px-4 text-sm font-semibold text-primary hover:bg-surface-container-low">
           <UiIcon name="eye" className="h-4 w-4" /> Preview email
-        </Link>
+        </Link> : null}
       </div>
 
       {error ? <div role="alert" className="mt-5 rounded-xl border border-error/25 bg-error-container p-4 text-sm text-on-error-container">{error}</div> : null}
@@ -228,10 +233,16 @@ export function CampaignProgress({
         </div>
       </section>
 
+      {reminder && completed && campaign.failed > 0 && !campaign.canRetryFailed ? (
+        <p className="mt-4 text-sm text-on-surface-variant">
+          No failed recipients are available to retry. A guest may have received a later reminder, have another email pending, or no longer meet the reminder requirements.
+        </p>
+      ) : null}
+
       <div className="mt-5 flex flex-wrap justify-end gap-3">
         {!completed ? <button type="button" disabled={running} onClick={() => void sendPending()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-6 text-sm font-semibold text-on-primary shadow-md disabled:opacity-60">{running ? <><LoadingSpinner className="h-4 w-4" /> Sending safely…</> : <><UiIcon name="send" className="h-4 w-4" /> {campaign.status === "DRAFT" ? "Start delivery" : "Continue delivery"}</>}</button> : null}
-        {completed && campaign.failed ? <button type="button" disabled={running} onClick={() => void retryFailed()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-6 text-sm font-semibold text-on-primary shadow-md disabled:opacity-60">{running ? <><LoadingSpinner className="h-4 w-4" /> Retrying…</> : <><UiIcon name="refresh" className="h-4 w-4" /> Retry failed recipients</>}</button> : null}
-        {completed ? <Link href="/app/invitations" className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold ${campaign.failed ? "border border-outline-variant bg-white text-primary" : "bg-primary text-on-primary shadow-md"}`}><UiIcon name={campaign.failed ? "arrow-left" : "check-circle"} className="h-4 w-4" /> Return to invitations</Link> : null}
+        {completed && campaign.canRetryFailed ? <button type="button" disabled={running} onClick={() => void retryFailed()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-6 text-sm font-semibold text-on-primary shadow-md disabled:opacity-60">{running ? <><LoadingSpinner className="h-4 w-4" /> Retrying…</> : <><UiIcon name="refresh" className="h-4 w-4" /> Retry failed recipients</>}</button> : null}
+        {completed ? <Link href={returnHref} className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-6 text-sm font-semibold ${campaign.failed ? "border border-outline-variant bg-white text-primary" : "bg-primary text-on-primary shadow-md"}`}><UiIcon name={campaign.failed ? "arrow-left" : "check-circle"} className="h-4 w-4" /> {reminder ? "Return to RSVP responses" : "Return to invitations"}</Link> : null}
       </div>
 
       <section className="mt-7 overflow-hidden rounded-2xl border border-outline-variant/60 bg-white shadow-sm">

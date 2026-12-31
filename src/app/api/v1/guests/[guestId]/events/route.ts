@@ -26,7 +26,7 @@ export async function PUT(request: Request, context: RouteContext) {
     }
     const input = await parseJson(request, assignGuestEventsSchema);
     const { guestId } = await context.params;
-    await (await getGuestService()).assignEvents(
+    const { invitationNeedsResend } = await (await getGuestService()).assignEvents(
       organizer.membership,
       guestId,
       input,
@@ -38,7 +38,7 @@ export async function PUT(request: Request, context: RouteContext) {
       weddingId: organizer.membership.weddingId,
       userId: organizer.user.id,
     });
-    return apiDataResponse({ guestId, eventIds: input.eventIds }, requestId);
+    return apiDataResponse({ guestId, eventIds: input.eventIds, invitationNeedsResend }, requestId);
   } catch (error) {
     return apiErrorResponse(error, request, requestId, {
       operation: "guests.events.replace",

@@ -1,18 +1,19 @@
 import "server-only";
 
-import { ObjectId, type Collection, type Db, type MongoClient, type WithId } from "mongodb";
-import { classifyCampaignRecipientEligibility } from "@/modules/guest-invitations/guest-invitation.delivery";
+import { MongoBulkWriteError, ObjectId, type Collection, type Db, type MongoClient, type WithId } from "mongodb";
+import { classifyCampaignRecipientEligibility, hasUnsentCeremonyChanges } from "@/modules/guest-invitations/guest-invitation.delivery";
 import {
   GuestInvitationCampaignValidationError,
   PendingGuestInvitationCampaignError,
   type CreateCampaignRecord,
-  type DeliveryResult,
+  type RecordedDeliveryResult,
   type GuestInvitationRepository,
 } from "@/modules/guest-invitations/guest-invitation.repository";
 import type {
   CampaignRecipient,
   EmailCampaignRecipientStatus,
   EmailCampaignStatus,
+  EmailCampaignType,
   GuestInvitationListItem,
   InvitationAccessContext,
   InvitationCampaignProgress,
@@ -21,6 +22,7 @@ import type {
   InvitationEventSummary,
   InvitationHubResult,
   InvitationListQuery,
+  PendingReminderCampaign,
 } from "@/modules/guest-invitations/guest-invitation.types";
 import type { GuestTag, GuestType } from "@/modules/guests/guest.types";
 
@@ -44,6 +46,7 @@ type GuestInvitationDocument = {
   accessKey: string;
   status: "ACTIVE" | "REVOKED";
   lastSentAt?: Date;
+  lastSentEventIds?: ObjectId[];
   revokedAt: Date | null;
   restoredAt?: Date | null;
   createdAt: Date;
@@ -56,6 +59,9 @@ type GuestEventInvitationDocument = {
   guestInvitationId: ObjectId;
   eventId: ObjectId;
   invitationStatus: "ACTIVE" | "REMOVED";
+  rsvpStatus: "AWAITING_RESPONSE" | "ATTENDING" | "NOT_ATTENDING";
+  attendeeCount: number | null;
+  respondedAt?: Date;
 };
 
 type EventDocument = {
@@ -85,7 +91,8 @@ type WeddingDocument = {
 
 type EmailCampaignDocument = {
   weddingId: ObjectId;
-  campaignType: "GUEST_INVITATION";
+  campaignType: "GUEST_INVITATION" | "RSVP_REMINDER";
+  retryOfCampaignId?: ObjectId;
   status: EmailCampaignStatus;
   totalRecipients: number;
   createdByMembershipId: ObjectId;
@@ -112,6 +119,9 @@ type EmailCampaignRecipientDocument = {
   createdAt: Date;
   updatedAt: Date;
 };
+
+const REMINDER_ALREADY_SENT = "REMINDER_ALREADY_SENT";
+const PENDING_RECIPIENT_INDEX = "uq_email_campaign_recipients_pending_guest";
 
 type RecipientCounts = { pending: number; sent: number; failed: number };
 
@@ -147,12 +157,15 @@ function mapEvent(document: WithId<EventDocument>): InvitationEventSummary {
 function mapCampaign(
   document: WithId<EmailCampaignDocument>,
   counts: RecipientCounts,
+  canRetryFailed = false,
 ): InvitationCampaignProgress {
   return {
     id: document._id.toHexString(),
+    campaignType: document.campaignType,
     status: document.status,
     totalRecipients: document.totalRecipients,
     ...counts,
+    canRetryFailed,
     createdByMembershipId: document.createdByMembershipId.toHexString(),
     startedAt: document.startedAt,
     completedAt: document.completedAt,
@@ -265,16 +278,110 @@ export class MongoGuestInvitationRepository
     return counts;
   }
 
-  private async campaignProgress(document: WithId<EmailCampaignDocument>) {
-    return mapCampaign(
-      document,
-      await this.recipientCounts(document.weddingId, document._id),
+  private async campaignProgress(document: WithId<EmailCampaignDocument>, currentCounts?: RecipientCounts) {
+    const counts = currentCounts ?? await this.recipientCounts(document.weddingId, document._id);
+    const canRetryFailed = counts.failed > 0 && counts.pending === 0 && (
+      document.campaignType !== "RSVP_REMINDER" ||
+      (await this.eligibleReminderRetryGuestIds(document)).length > 0
     );
+    return mapCampaign(document, counts, canRetryFailed);
+  }
+
+  private async unrecoveredReminderGuestIds(
+    source: WithId<EmailCampaignDocument>,
+    guestIds?: ObjectId[],
+  ) {
+    const failures = await this.recipients
+      .aggregate<{ guestId: ObjectId }>([
+        { $match: {
+          weddingId: source.weddingId,
+          campaignId: source._id,
+          status: "FAILED",
+          lastErrorCode: { $ne: REMINDER_ALREADY_SENT },
+          ...(guestIds ? { guestId: { $in: guestIds } } : {}),
+        } },
+        { $lookup: {
+          from: "emailCampaignRecipients",
+          localField: "guestId",
+          foreignField: "guestId",
+          let: { failedAt: { $ifNull: ["$lastAttemptAt", source.createdAt] } },
+          pipeline: [
+            { $match: {
+              weddingId: source.weddingId,
+              status: "SENT",
+              campaignId: { $ne: source._id },
+              $expr: { $gte: ["$sentAt", "$$failedAt"] },
+            } },
+            { $lookup: {
+              from: "emailCampaigns",
+              localField: "campaignId",
+              foreignField: "_id",
+              pipeline: [{ $match: { weddingId: source.weddingId, campaignType: "RSVP_REMINDER" } }],
+              as: "reminderCampaign",
+            } },
+            { $match: { "reminderCampaign.0": { $exists: true } } },
+            { $limit: 1 },
+            { $project: { _id: 1 } },
+          ],
+          as: "successfulReminders",
+        } },
+        { $match: { "successfulReminders.0": { $exists: false } } },
+        { $project: { _id: 0, guestId: 1 } },
+      ])
+      .toArray();
+    return failures.map((failure) => failure.guestId);
+  }
+
+  private async eligibleReminderRetryGuestIds(source: WithId<EmailCampaignDocument>) {
+    const guestIds = await this.unrecoveredReminderGuestIds(source);
+    if (!guestIds.length) return [];
+
+    const [selection, pendingGuestIds] = await Promise.all([
+      this.readCampaignSelection(source.weddingId, guestIds, "RSVP_REMINDER"),
+      this.recipients.distinct("guestId", {
+        weddingId: source.weddingId,
+        guestId: { $in: guestIds },
+        status: "PENDING",
+      }),
+    ]);
+    const pending = new Set(pendingGuestIds.map((id) => id.toHexString()));
+    return selection.guests
+      .map((guest) => guest._id)
+      .filter((id) => !pending.has(id.toHexString()));
+  }
+
+  async listPendingReminderCampaigns(weddingId: string): Promise<PendingReminderCampaign[]> {
+    if (!ObjectId.isValid(weddingId)) return [];
+    const weddingObjectId = new ObjectId(weddingId);
+    const campaigns = await this.campaigns
+      .aggregate<{ _id: ObjectId; createdAt: Date; pending: number }>([
+        { $match: {
+          weddingId: weddingObjectId,
+          campaignType: "RSVP_REMINDER",
+          status: { $in: ["DRAFT", "SENDING", "PARTIAL"] },
+        } },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $lookup: {
+          from: "emailCampaignRecipients",
+          localField: "_id",
+          foreignField: "campaignId",
+          pipeline: [
+            { $match: { weddingId: weddingObjectId, status: "PENDING" } },
+            { $count: "count" },
+          ],
+          as: "pendingRecipients",
+        } },
+        { $unwind: "$pendingRecipients" },
+        { $project: { createdAt: 1, pending: "$pendingRecipients.count" } },
+      ])
+      .toArray();
+    return campaigns.map(({ _id, createdAt, pending }) => ({ id: _id.toHexString(), createdAt, pending }));
   }
 
   async listHub(
     weddingId: string,
     query: InvitationListQuery,
+    reviewGuestId?: string,
   ): Promise<InvitationHubResult> {
     if (!ObjectId.isValid(weddingId)) {
       return {
@@ -325,13 +432,23 @@ export class MongoGuestInvitationRepository
         this.recipients
           .aggregate<WithId<EmailCampaignRecipientDocument>>([
             { $match: { weddingId: weddingObjectId, guestId: { $in: guestIds } } },
+            {
+              $lookup: {
+                from: "emailCampaigns",
+                localField: "campaignId",
+                foreignField: "_id",
+                as: "campaign",
+              },
+            },
+            { $unwind: "$campaign" },
+            { $match: { "campaign.campaignType": "GUEST_INVITATION" } },
             { $sort: { updatedAt: -1, _id: -1 } },
             { $group: { _id: "$guestId", document: { $first: "$$ROOT" } } },
             { $replaceRoot: { newRoot: "$document" } },
           ])
           .toArray(),
         this.campaigns.findOne(
-          { weddingId: weddingObjectId },
+          { weddingId: weddingObjectId, campaignType: "GUEST_INVITATION" },
           { sort: { createdAt: -1, _id: -1 } },
         ),
       ]);
@@ -402,6 +519,10 @@ export class MongoGuestInvitationRepository
         ),
         assignedEvents,
         lastSentAt: invitation?.lastSentAt ?? null,
+        ceremoniesChangedSinceLastSend: hasUnsentCeremonyChanges(
+          invitation,
+          assignedEvents.map((event) => event.id),
+        ),
         latestError: latestRecipient?.lastErrorMessage ?? null,
         latestCampaignId: latestRecipient?.campaignId.toHexString() ?? null,
       };
@@ -448,6 +569,9 @@ export class MongoGuestInvitationRepository
       : null;
     return {
       invitations: filtered.slice((page - 1) * query.pageSize, page * query.pageSize),
+      reviewItem: reviewGuestId
+        ? allItems.find((item) => item.guestId === reviewGuestId)
+        : undefined,
       summary,
       total: filtered.length,
       page,
@@ -463,30 +587,14 @@ export class MongoGuestInvitationRepository
     };
   }
 
-  async createCampaign(input: CreateCampaignRecord) {
-    if (!ObjectId.isValid(input.weddingId) || !ObjectId.isValid(input.createdByMembershipId)) {
-      throw new GuestInvitationCampaignValidationError(
-        "The invitation campaign could not be prepared for this wedding.",
-      );
-    }
-    const uniqueGuestIds = [...new Set(input.guestIds)];
-    if (!validObjectIds(uniqueGuestIds)) {
-      throw new GuestInvitationCampaignValidationError("Invalid guest selection.");
-    }
-    const weddingId = new ObjectId(input.weddingId);
-    const guestIds = uniqueGuestIds.map((id) => new ObjectId(id));
-    const [guests, invitations, pendingRecipients, assignments] = await Promise.all([
+  private async readCampaignSelection(weddingId: ObjectId, guestIds: ObjectId[], campaignType: EmailCampaignType) {
+    const [guests, invitations, assignments] = await Promise.all([
       this.guests
         .find({ _id: { $in: guestIds }, weddingId, status: "ACTIVE" })
         .toArray(),
       this.invitations
         .find({ guestId: { $in: guestIds }, weddingId, status: "ACTIVE" })
         .toArray(),
-      this.recipients.countDocuments({
-        weddingId,
-        guestId: { $in: guestIds },
-        status: "PENDING",
-      }),
       this.eventInvitations
         .find({
           weddingId,
@@ -495,16 +603,11 @@ export class MongoGuestInvitationRepository
         })
         .toArray(),
     ]);
-    if (guests.length !== guestIds.length || invitations.length !== guestIds.length) {
-      throw new GuestInvitationCampaignValidationError(
-        "One or more selected guests cannot receive an invitation.",
-      );
-    }
-    if (pendingRecipients) {
-      throw new PendingGuestInvitationCampaignError();
-    }
+    const eligibleAssignments = campaignType === "RSVP_REMINDER"
+      ? assignments.filter((assignment) => assignment.rsvpStatus === "AWAITING_RESPONSE")
+      : assignments;
     const assignedEventIds = [
-      ...new Set(assignments.map((assignment) => assignment.eventId.toHexString())),
+      ...new Set(eligibleAssignments.map((assignment) => assignment.eventId.toHexString())),
     ];
     const activeEvents = assignedEventIds.length
       ? await this.events
@@ -519,26 +622,80 @@ export class MongoGuestInvitationRepository
       activeEvents.map((event) => event._id.toHexString()),
     );
     const guestsWithEvents = new Set(
-      assignments
+      eligibleAssignments
         .filter((assignment) => activeEventIds.has(assignment.eventId.toHexString()))
         .map((assignment) => assignment.guestId.toHexString()),
     );
-    if (guestIds.some((guestId) => !guestsWithEvents.has(guestId.toHexString()))) {
+    const invitationByGuest = new Map(
+      invitations.map((item) => [item.guestId.toHexString(), item]),
+    );
+    const campaignGuests = campaignType === "RSVP_REMINDER"
+      ? guests.filter((guest) => {
+          const guestId = guest._id.toHexString();
+          return Boolean(
+            invitationByGuest.has(guestId) &&
+            guest.primaryContact.email &&
+            guestsWithEvents.has(guestId),
+          );
+        })
+      : guests;
+    return { guests: campaignGuests, invitationByGuest, guestsWithEvents };
+  }
+
+  async createCampaign(input: CreateCampaignRecord) {
+    if (!ObjectId.isValid(input.weddingId) || !ObjectId.isValid(input.createdByMembershipId)) {
+      throw new GuestInvitationCampaignValidationError(
+        "The invitation campaign could not be prepared for this wedding.",
+      );
+    }
+    const uniqueGuestIds = [...new Set(input.guestIds)];
+    if (!validObjectIds(uniqueGuestIds)) {
+      throw new GuestInvitationCampaignValidationError("Invalid guest selection.");
+    }
+    const weddingId = new ObjectId(input.weddingId);
+    const guestIds = uniqueGuestIds.map((id) => new ObjectId(id));
+    const [{ guests: campaignGuests, invitationByGuest, guestsWithEvents }, pendingRecipients] = await Promise.all([
+      this.readCampaignSelection(weddingId, guestIds, input.campaignType),
+      this.recipients.countDocuments({
+        weddingId,
+        guestId: { $in: guestIds },
+        status: "PENDING",
+      }),
+    ]);
+    if (
+      input.campaignType === "GUEST_INVITATION" &&
+      (campaignGuests.length !== guestIds.length || invitationByGuest.size !== guestIds.length)
+    ) {
+      throw new GuestInvitationCampaignValidationError(
+        "One or more selected guests cannot receive an invitation.",
+      );
+    }
+    if (pendingRecipients) {
+      throw new PendingGuestInvitationCampaignError();
+    }
+    if (
+      input.campaignType === "GUEST_INVITATION" &&
+      guestIds.some((guestId) => !guestsWithEvents.has(guestId.toHexString()))
+    ) {
       throw new GuestInvitationCampaignValidationError(
         "Every selected guest must have at least one active ceremony assigned.",
       );
     }
-    const invitationByGuest = new Map(
-      invitations.map((item) => [item.guestId.toHexString(), item]),
-    );
-    for (const guest of guests) {
+    if (!campaignGuests.length) {
+      throw new GuestInvitationCampaignValidationError(
+        input.campaignType === "RSVP_REMINDER"
+          ? "No selected guest currently has an active ceremony awaiting a response."
+          : "No selected guest can receive this invitation.",
+      );
+    }
+    for (const guest of campaignGuests) {
       if (!guest.primaryContact.email) {
         throw new GuestInvitationCampaignValidationError(
           "Every selected guest must have a primary email address.",
         );
       }
       const invitation = invitationByGuest.get(guest._id.toHexString());
-      if (!input.resend && invitation?.lastSentAt) {
+      if (input.campaignType === "GUEST_INVITATION" && !input.resend && invitation?.lastSentAt) {
         throw new GuestInvitationCampaignValidationError(
           "Already-sent invitations require an explicit resend confirmation.",
         );
@@ -547,9 +704,10 @@ export class MongoGuestInvitationRepository
     const campaignId = new ObjectId();
     const document: EmailCampaignDocument = {
       weddingId,
-      campaignType: "GUEST_INVITATION",
+      campaignType: input.campaignType,
+      ...(input.retryOfCampaignId ? { retryOfCampaignId: input.retryOfCampaignId } : {}),
       status: "DRAFT",
-      totalRecipients: guests.length,
+      totalRecipients: campaignGuests.length,
       createdByMembershipId: new ObjectId(input.createdByMembershipId),
       startedAt: null,
       completedAt: null,
@@ -561,7 +719,7 @@ export class MongoGuestInvitationRepository
       await session.withTransaction(async () => {
         await this.campaigns.insertOne({ _id: campaignId, ...document }, { session });
         await this.recipients.insertMany(
-          guests.map((guest) => ({
+          campaignGuests.map((guest) => ({
             weddingId,
             campaignId,
             guestId: guest._id,
@@ -581,11 +739,17 @@ export class MongoGuestInvitationRepository
           { session },
         );
       });
+    } catch (error) {
+      if (error instanceof MongoBulkWriteError && error.code === 11_000 &&
+        error.message.includes("index: " + PENDING_RECIPIENT_INDEX + " ")) {
+        throw new PendingGuestInvitationCampaignError();
+      }
+      throw error;
     } finally {
       await session.endSession();
     }
     return mapCampaign({ _id: campaignId, ...document }, {
-      pending: guests.length,
+      pending: campaignGuests.length,
       sent: 0,
       failed: 0,
     });
@@ -635,8 +799,9 @@ export class MongoGuestInvitationRepository
     if (!ObjectId.isValid(weddingId) || !ObjectId.isValid(campaignId)) return [];
     const weddingObjectId = new ObjectId(weddingId);
     const campaignObjectId = new ObjectId(campaignId);
-    const [wedding, recipients] = await Promise.all([
+    const [wedding, campaign, recipients] = await Promise.all([
       this.weddings.findOne({ _id: weddingObjectId, status: "ACTIVE" }),
+      this.campaigns.findOne({ _id: campaignObjectId, weddingId: weddingObjectId }),
       this.recipients
         .find({
           weddingId: weddingObjectId,
@@ -647,7 +812,7 @@ export class MongoGuestInvitationRepository
         .limit(limit)
         .toArray(),
     ]);
-    if (!wedding || !recipients.length) return [];
+    if (!wedding || !campaign || !recipients.length) return [];
     const guestIds = recipients.map((item) => item.guestId);
     const [guests, invitations, assignments] = await Promise.all([
       this.guests
@@ -685,7 +850,10 @@ export class MongoGuestInvitationRepository
       : [];
     const eventById = new Map(events.map((item) => [item._id.toHexString(), item]));
     const eventsByGuest = new Map<string, InvitationEventSummary[]>();
-    for (const assignment of assignments) {
+    const relevantAssignments = campaign.campaignType === "RSVP_REMINDER"
+      ? assignments.filter((assignment) => assignment.rsvpStatus === "AWAITING_RESPONSE")
+      : assignments;
+    for (const assignment of relevantAssignments) {
       const event = eventById.get(assignment.eventId.toHexString());
       if (!event) continue;
       const key = assignment.guestId.toHexString();
@@ -701,6 +869,29 @@ export class MongoGuestInvitationRepository
       new Set(invitationById.keys()),
       new Set(eventsByGuest.keys()),
     );
+    const alreadyRemindedIds = new Set<string>();
+    const missingEmailIds = new Set<string>();
+    if (campaign.campaignType === "RSVP_REMINDER" && campaign.retryOfCampaignId) {
+      const source = await this.campaigns.findOne({
+        _id: campaign.retryOfCampaignId,
+        weddingId: weddingObjectId,
+        campaignType: "RSVP_REMINDER",
+      });
+      const unrecovered = source ? await this.unrecoveredReminderGuestIds(source, guestIds) : [];
+      const retryable = new Set(unrecovered.map((guestId) => guestId.toHexString()));
+      for (const recipient of recipients) {
+        const id = recipient._id.toHexString();
+        if (!eligibility.sendableRecipientIds.has(id)) continue;
+        const guestId = recipient.guestId.toHexString();
+        if (!retryable.has(guestId)) {
+          eligibility.sendableRecipientIds.delete(id);
+          alreadyRemindedIds.add(id);
+        } else if (!guestById.get(guestId)?.primaryContact.email) {
+          eligibility.sendableRecipientIds.delete(id);
+          missingEmailIds.add(id);
+        }
+      }
+    }
     const now = new Date();
     const markUnavailable = async (
       recipientIds: Set<string>,
@@ -726,6 +917,8 @@ export class MongoGuestInvitationRepository
       );
     };
     await Promise.all([
+      markUnavailable(alreadyRemindedIds, REMINDER_ALREADY_SENT, "A later RSVP reminder already went to this guest."),
+      markUnavailable(missingEmailIds, "MISSING_EMAIL", "This guest no longer has a primary email address."),
       markUnavailable(
         eligibility.unavailableRecipientIds,
         "RECIPIENT_UNAVAILABLE",
@@ -734,7 +927,9 @@ export class MongoGuestInvitationRepository
       markUnavailable(
         eligibility.recipientIdsWithoutEvents,
         "NO_ACTIVE_EVENTS",
-        "Assign at least one active ceremony before sending this invitation.",
+        campaign.campaignType === "RSVP_REMINDER"
+          ? "This guest no longer has an active ceremony awaiting a response."
+          : "Assign at least one active ceremony before sending this invitation.",
       ),
     ]);
     return recipients.flatMap((recipient) => {
@@ -742,6 +937,7 @@ export class MongoGuestInvitationRepository
       const guest = guestById.get(recipient.guestId.toHexString())!;
       const invitation = invitationById.get(recipient.guestInvitationId.toHexString())!;
       return [{
+        campaignType: campaign.campaignType,
         recipientId: recipient._id.toHexString(),
         campaignId,
         guestId: guest._id.toHexString(),
@@ -807,18 +1003,20 @@ export class MongoGuestInvitationRepository
       },
       { returnDocument: "after" },
     );
-    return document ? mapCampaign(document, counts) : null;
+    return document ? this.campaignProgress(document, counts) : null;
   }
 
   async recordDeliveryResults(
     weddingId: string,
     campaignId: string,
-    results: DeliveryResult[],
+    results: RecordedDeliveryResult[],
     now: Date,
   ) {
     if (!ObjectId.isValid(weddingId) || !ObjectId.isValid(campaignId)) return null;
     const weddingObjectId = new ObjectId(weddingId);
     const campaignObjectId = new ObjectId(campaignId);
+    const campaign = await this.campaigns.findOne({ _id: campaignObjectId, weddingId: weddingObjectId });
+    if (!campaign) return null;
     const session = this.client.startSession();
     try {
       await session.withTransaction(async () => {
@@ -856,15 +1054,21 @@ export class MongoGuestInvitationRepository
             },
             { session, returnDocument: "after" },
           );
-          if (result.sent && recipient) {
+          const sentInvitation = result.sentInvitation;
+          if (result.sent && recipient && sentInvitation && campaign.campaignType === "GUEST_INVITATION") {
             await this.invitations.updateOne(
               {
                 _id: recipient.guestInvitationId,
                 weddingId: weddingObjectId,
                 status: "ACTIVE",
+                accessKey: sentInvitation.accessKey,
               },
               {
-                $set: { lastSentAt: now, updatedAt: now },
+                $set: {
+                  lastSentAt: now,
+                  lastSentEventIds: sentInvitation.eventIds.map((id) => new ObjectId(id)),
+                  updatedAt: now,
+                },
                 $unset: { restoredAt: "" },
               },
               { session },
@@ -896,26 +1100,32 @@ export class MongoGuestInvitationRepository
       weddingId: weddingObjectId,
     });
     if (!sourceCampaign) return null;
-    const failedGuestIds = await this.recipients.distinct("guestId", {
-      weddingId: weddingObjectId,
-      campaignId: campaignObjectId,
-      status: "FAILED",
-    });
+    const reminder = sourceCampaign.campaignType === "RSVP_REMINDER";
+    const failedGuestIds = reminder
+      ? await this.eligibleReminderRetryGuestIds(sourceCampaign)
+      : await this.recipients.distinct("guestId", {
+          weddingId: weddingObjectId,
+          campaignId: campaignObjectId,
+          status: "FAILED",
+        });
     if (!failedGuestIds.length) return null;
     const failedGuestIdSet = new Set(
       failedGuestIds.map((guestId) => guestId.toHexString()),
     );
-    const currentFailed = await this.listHub(weddingId, {
-      status: "FAILED",
-      page: 1,
-      pageSize: 1_000,
-    });
-    const retryableGuestIds = currentFailed.invitations
-      .map((item) => item.guestId)
-      .filter((guestId) => failedGuestIdSet.has(guestId));
+    const retryableGuestIds = reminder
+      ? [...failedGuestIdSet]
+      : (await this.listHub(weddingId, {
+          status: "FAILED",
+          page: 1,
+          pageSize: 1_000,
+        })).invitations
+          .map((item) => item.guestId)
+          .filter((guestId) => failedGuestIdSet.has(guestId));
     if (!retryableGuestIds.length) return null;
     return this.createCampaign({
       weddingId,
+      campaignType: sourceCampaign.campaignType,
+      ...(reminder ? { retryOfCampaignId: sourceCampaign._id } : {}),
       guestIds: retryableGuestIds,
       resend: true,
       createdByMembershipId,
@@ -957,7 +1167,7 @@ export class MongoGuestInvitationRepository
           restoredAt: now,
           updatedAt: now,
         },
-        $unset: { lastSentAt: "" },
+        $unset: { lastSentAt: "", lastSentEventIds: "" },
       },
     );
     return result.modifiedCount === 1;
@@ -1030,7 +1240,18 @@ export class MongoGuestInvitationRepository
       weddingDate: wedding.mainWeddingDate,
       weddingTimezone: wedding.timezone,
       weddingCity: wedding.primaryVenue.city.en,
-      events: events.map(mapEvent),
+      events: events.map((event) => {
+        const mapped = mapEvent(event);
+        const assignment = assignments.find((item) => item.eventId.equals(event._id));
+        return assignment
+          ? {
+              ...mapped,
+              rsvpStatus: assignment.rsvpStatus,
+              attendeeCount: assignment.attendeeCount,
+              respondedAt: assignment.respondedAt ?? null,
+            }
+          : mapped;
+      }),
     };
   }
 
@@ -1077,7 +1298,7 @@ export async function ensureGuestInvitationIndexes(database: Db) {
     recipients.createIndex(
       { weddingId: 1, guestId: 1 },
       {
-        name: "uq_email_campaign_recipients_pending_guest",
+        name: PENDING_RECIPIENT_INDEX,
         unique: true,
         partialFilterExpression: { status: "PENDING" },
       },

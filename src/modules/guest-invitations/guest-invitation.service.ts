@@ -35,8 +35,12 @@ export class GuestInvitationService {
       (() => randomBytes(32).toString("base64url"));
   }
 
-  listHub(membership: OrganizerMembershipContext, query: InvitationListQuery) {
-    return this.dependencies.repository.listHub(membership.weddingId, query);
+  listHub(membership: OrganizerMembershipContext, query: InvitationListQuery, reviewGuestId?: string) {
+    return this.dependencies.repository.listHub(membership.weddingId, query, reviewGuestId);
+  }
+
+  listPendingReminderCampaigns(membership: OrganizerMembershipContext) {
+    return this.dependencies.repository.listPendingReminderCampaigns(membership.weddingId);
   }
 
   async createCampaign(
@@ -46,6 +50,8 @@ export class GuestInvitationService {
     try {
       return await this.dependencies.repository.createCampaign({
         ...input,
+        campaignType: input.campaignType ?? "GUEST_INVITATION",
+        resend: input.resend ?? false,
         weddingId: membership.weddingId,
         createdByMembershipId: membership.id,
         createdAt: this.now(),
@@ -108,10 +114,22 @@ export class GuestInvitationService {
     const results = contexts.length
       ? await this.dependencies.mailer.sendBatch(contexts)
       : [];
+    const contextByRecipient = new Map(contexts.map((context) => [context.recipientId, context]));
+    const recordedResults = results.map((result) => {
+      const context = contextByRecipient.get(result.recipientId);
+      if (!result.sent || !context || campaign.campaignType !== "GUEST_INVITATION") return result;
+      return {
+        ...result,
+        sentInvitation: {
+          accessKey: context.accessKey,
+          eventIds: context.events.map((event) => event.id),
+        },
+      };
+    });
     const progress = await this.dependencies.repository.recordDeliveryResults(
       membership.weddingId,
       campaignId,
-      results,
+      recordedResults,
       this.now(),
     );
     if (!progress) throw notFoundError("Invitation campaign not found.");
@@ -123,14 +141,20 @@ export class GuestInvitationService {
     campaignId: string,
   ) {
     await this.getCampaign(membership, campaignId);
-    const campaign = await this.dependencies.repository.createRetryCampaign(
-      membership.weddingId,
-      campaignId,
-      membership.id,
-      this.now(),
-    );
-    if (!campaign) throw conflictError("No failed recipients are currently eligible for retry.");
-    return campaign;
+    try {
+      const campaign = await this.dependencies.repository.createRetryCampaign(
+        membership.weddingId,
+        campaignId,
+        membership.id,
+        this.now(),
+      );
+      if (campaign) return campaign;
+    } catch (error) {
+      if (error instanceof PendingGuestInvitationCampaignError) throw conflictError(error.message);
+      if (!(error instanceof GuestInvitationCampaignValidationError)) throw error;
+      throw conflictError(error.message);
+    }
+    throw conflictError("No failed recipients are currently eligible for retry.");
   }
 
   async revoke(membership: OrganizerMembershipContext, guestId: string) {

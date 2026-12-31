@@ -50,14 +50,19 @@ describe("ResendGuestInvitationMailer", () => {
 
     const results = await new ResendGuestInvitationMailer().sendBatch([
       context("recipient-invalid", "invalid@example.com"),
-      context("recipient-valid", "valid@vivaahly.test"),
+      { ...context("recipient-valid", "valid@vivaahly.test"), campaignType: "RSVP_REMINDER" },
     ]);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.every(([url]) => String(url) === "https://api.resend.com/emails")).toBe(true);
-    const sentMessages = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { html: string; attachments?: unknown[] });
-    expect(sentMessages.every((message) => message.html.includes('src="https://qa.vivaahly.bond/brand/vivaahly-mark.png"'))).toBe(true);
-    expect(sentMessages.every((message) => message.attachments === undefined)).toBe(true);
+    const sentMessages = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { html: string; attachments: unknown[] });
+    for (const message of sentMessages) {
+      expect(message.html).toContain('src="cid:vivaahly-mark"');
+      expect(message.html).toContain('href="https://qa.vivaahly.bond/i/private-');
+      expect(message.attachments).toEqual([
+        expect.objectContaining({ filename: "vivaahly-mark.png", content_type: "image/png", content_id: "vivaahly-mark" }),
+      ]);
+    }
     expect(results).toEqual([
       expect.objectContaining({ recipientId: "recipient-invalid", sent: false, errorCode: "RESEND_422" }),
       { recipientId: "recipient-valid", sent: true, providerMessageId: "email-valid" },

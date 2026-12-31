@@ -1,4 +1,3 @@
-import { EB_Garamond, Plus_Jakarta_Sans } from "next/font/google";
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/app/(organizer)/app/_components/logout-button";
 import { getWorkspaceWedding } from "@/app/(organizer)/app/_components/workspace-data.server";
@@ -10,18 +9,6 @@ import {
   titleMatchesCoupleNames,
   weddingCountdown,
 } from "@/modules/wedding/wedding.presentation";
-
-const editorial = EB_Garamond({
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-editorial",
-});
-
-const interfaceFont = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-interface",
-});
 
 export default async function OrganizerLayout({
   children,
@@ -43,7 +30,7 @@ export default async function OrganizerLayout({
     );
 
     return (
-      <div className={`${editorial.variable} ${interfaceFont.variable} organizer-page font-body-md antialiased md:h-screen md:overflow-hidden`}>
+      <div className="organizer-page font-body-md antialiased md:h-screen md:overflow-hidden">
         <WorkspaceShell
           organizer={{
             name: organizer.user.name,
@@ -73,7 +60,7 @@ export default async function OrganizerLayout({
 
   return (
     <div
-      className={`${editorial.variable} ${interfaceFont.variable} organizer-page flex min-h-screen flex-col bg-surface font-body-md text-on-surface`}
+      className="organizer-page flex min-h-screen flex-col bg-surface font-body-md text-on-surface"
     >
       <header className="sticky top-0 z-40 border-b border-surface-container-highest/80 bg-surface/95 px-margin-mobile py-4 backdrop-blur-md md:px-margin">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">

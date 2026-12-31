@@ -44,7 +44,9 @@ class FakeGuestRepository implements GuestRepository {
   }
   async findActiveById(weddingId: string, guestId: string): Promise<GuestDetails | null> {
     const guest = this.guests.find((candidate) => candidate.id === guestId && candidate.weddingId === weddingId && candidate.status === "ACTIVE");
-    return guest ? { guest, eventIds: this.assignments.get(guest.id) ?? [] } : null;
+    return guest
+      ? { guest, eventIds: this.assignments.get(guest.id) ?? [], ceremoniesChangedSinceLastSend: false }
+      : null;
   }
   async createWithInvitation(record: CreateGuestRecord): Promise<WeddingGuest> {
     const guest: WeddingGuest = { id: `guest-${this.guests.length + 1}`, weddingId: record.weddingId, guestType: record.guestType, displayName: record.displayName, primaryContact: record.primaryContact, tags: record.tags, ...(record.organizerNotes ? { organizerNotes: record.organizerNotes } : {}), status: "ACTIVE", deletedAt: null, createdByMembershipId: record.createdByMembershipId, createdAt: record.createdAt, updatedAt: record.createdAt };
@@ -57,12 +59,12 @@ class FakeGuestRepository implements GuestRepository {
     Object.assign(details.guest, record);
     return details.guest;
   }
-  async replaceEventAssignments(weddingId: string, guestId: string, eventIds: string[]): Promise<boolean> {
+  async replaceEventAssignments(weddingId: string, guestId: string, eventIds: string[]) {
     if (this.rejectAssignments) throw new GuestEventNotFoundError();
     const details = await this.findActiveById(weddingId, guestId);
-    if (!details) return false;
+    if (!details) return null;
     this.assignments.set(guestId, eventIds);
-    return true;
+    return { invitationNeedsResend: false };
   }
   async softRemoveWithAccess(weddingId: string, guestId: string, removedAt: Date): Promise<boolean> {
     const details = await this.findActiveById(weddingId, guestId);

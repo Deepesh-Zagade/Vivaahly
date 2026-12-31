@@ -80,6 +80,7 @@ export type GuestListResult = {
 export type GuestDetails = {
   guest: WeddingGuest;
   eventIds: string[];
+  ceremoniesChangedSinceLastSend: boolean;
 };
 
 export function mapGuestDto(guest: WeddingGuest): GuestDto {

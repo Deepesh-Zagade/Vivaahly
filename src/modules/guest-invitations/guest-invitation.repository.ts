@@ -1,3 +1,4 @@
+import type { ObjectId } from "mongodb";
 import type { CreateInvitationCampaignInput } from "@/modules/guest-invitations/guest-invitation.schemas";
 import type {
   CampaignRecipient,
@@ -7,6 +8,7 @@ import type {
   InvitationEmailContext,
   InvitationHubResult,
   InvitationListQuery,
+  PendingReminderCampaign,
 } from "@/modules/guest-invitations/guest-invitation.types";
 
 export class GuestInvitationCampaignValidationError extends Error {
@@ -18,12 +20,15 @@ export class GuestInvitationCampaignValidationError extends Error {
 
 export class PendingGuestInvitationCampaignError extends Error {
   constructor() {
-    super("One or more selected guests already has a pending invitation send.");
+    super("One or more selected guests already has a pending email delivery.");
     this.name = "PendingGuestInvitationCampaignError";
   }
 }
 
-export type CreateCampaignRecord = CreateInvitationCampaignInput & {
+export type CreateCampaignRecord = Omit<CreateInvitationCampaignInput, "campaignType" | "resend"> & {
+  campaignType: "GUEST_INVITATION" | "RSVP_REMINDER";
+  resend: boolean;
+  retryOfCampaignId?: ObjectId;
   weddingId: string;
   createdByMembershipId: string;
   createdAt: Date;
@@ -37,8 +42,13 @@ export type DeliveryResult = {
   errorMessage?: string;
 };
 
+export type RecordedDeliveryResult = DeliveryResult & {
+  sentInvitation?: { accessKey: string; eventIds: string[] };
+};
+
 export interface GuestInvitationRepository {
-  listHub(weddingId: string, query: InvitationListQuery): Promise<InvitationHubResult>;
+  listHub(weddingId: string, query: InvitationListQuery, reviewGuestId?: string): Promise<InvitationHubResult>;
+  listPendingReminderCampaigns(weddingId: string): Promise<PendingReminderCampaign[]>;
   createCampaign(input: CreateCampaignRecord): Promise<InvitationCampaignProgress>;
   getCampaign(weddingId: string, campaignId: string): Promise<InvitationCampaignProgress | null>;
   listCampaignRecipients(
@@ -55,7 +65,7 @@ export interface GuestInvitationRepository {
   recordDeliveryResults(
     weddingId: string,
     campaignId: string,
-    results: DeliveryResult[],
+    results: RecordedDeliveryResult[],
     now: Date,
   ): Promise<InvitationCampaignProgress | null>;
   createRetryCampaign(

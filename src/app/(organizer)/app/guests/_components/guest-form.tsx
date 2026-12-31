@@ -58,7 +58,7 @@ type FieldName =
   | "organizerNotes";
 
 type ApiResponse = {
-  data?: { guest?: GuestDto; eventIds?: string[] };
+  data?: { guest?: GuestDto; eventIds?: string[]; invitationNeedsResend?: boolean };
   error?: {
     message?: string;
     details?: { fieldErrors?: Record<string, string[]> };
@@ -267,14 +267,11 @@ export function GuestForm({
         return;
       }
 
+      const notice = eventBody.data?.invitationNeedsResend
+        ? "guest-ceremonies-updated"
+        : editing ? "guest-updated" : "guest-created";
       navigationStarted = true;
-      router.replace(
-        buildGuestDetailsHref(
-          savedGuestId,
-          returnTo,
-          editing ? "guest-updated" : "guest-created",
-        ),
-      );
+      router.replace(buildGuestDetailsHref(savedGuestId, returnTo, notice));
       router.refresh();
     } catch (caught) {
       setFormError(

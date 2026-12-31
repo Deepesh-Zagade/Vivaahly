@@ -317,7 +317,7 @@ updateExpense({ weddingId: request.body.weddingId, expenseId, input })
 
 - Event attendance summaries must be derivable from authoritative RSVP state.
 
-- If an event is removed from an invitation, the guest can no longer modify that event’s RSVP; historical handling is finalized during database design.
+- Organizer RSVP progress and expected headcount are derived from the current active guest-event assignments. Removed assignments retain their historical answers outside active totals. New and reactivated assignments start awaiting a response, and retained assignments keep their answers.
 
 - Guest updates from multiple devices should be handled using atomic write semantics; V1 may use last-write-wins for ordinary RSVP edits.
 
@@ -391,7 +391,9 @@ V1 intentionally does not introduce Upstash, Redis, or a worker queue. Resend is
 
 4\. The UI repeats the “send next batch” call until the campaign is complete.
 
-5\. If the browser closes, campaign progress remains stored. The organizer can resume later; already-sent recipients are not resent.
+5\. Campaign progress remains stored when the browser closes. Pending reminder campaigns can be reopened from RSVP Responses. Resuming the original campaign processes pending recipients and preserves earlier outcomes.
+
+Invitation Delivery compares the current active ceremony IDs with the set recorded for the last successful invitation email. Assignment edits update the guest link and RSVP reads immediately. The organizer can then explicitly review and resend the updated invitation. An edit during delivery leaves the successfully sent set available for comparison with the newer assignments.
 
 347 recipients  
 Batch 1: 100 → sent  

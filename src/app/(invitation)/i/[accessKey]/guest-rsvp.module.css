@@ -1,0 +1,45 @@
+@media (prefers-reduced-motion: no-preference) {
+  .rsvpButton {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  .rsvpButton::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    background: linear-gradient(
+      110deg,
+      transparent 28%,
+      rgb(255 232 212 / 28%) 49%,
+      transparent 70%
+    );
+    content: "";
+    pointer-events: none;
+    animation: rsvpShimmer 4.5s ease-in-out infinite;
+  }
+
+  .rsvpArrow {
+    animation: rsvpArrow 900ms ease-in-out infinite alternate;
+  }
+}
+
+@keyframes rsvpShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  42%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes rsvpArrow {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(4px);
+  }
+}

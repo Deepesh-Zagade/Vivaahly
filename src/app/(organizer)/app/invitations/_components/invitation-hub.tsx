@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { ResponsiveDirectoryFilters } from "@/app/(organizer)/app/invitations/_components/responsive-directory-filters";
 import { LoadingSpinner } from "@/components/loading-spinner";
 import { UiIcon } from "@/components/ui-icon";
+import { InvitationWorkspaceTabs } from "@/app/(organizer)/app/invitations/_components/invitation-workspace-tabs";
 import type {
   InvitationCampaignProgress,
   InvitationDeliveryStatus,
@@ -32,12 +34,15 @@ export type InvitationHubItem = {
     endAt: string;
   }>;
   lastSentAt: string | null;
+  ceremoniesChangedSinceLastSend: boolean;
   latestError: string | null;
   latestCampaignId: string | null;
 };
 
 type HubProps = {
   items: InvitationHubItem[];
+  resendReview?: InvitationHubItem;
+  resendReviewRequested: boolean;
   summary: InvitationDeliverySummary;
   eligibleGuestIds: string[];
   retryableGuestIds: string[];
@@ -139,9 +144,13 @@ export function InvitationHub(props: HubProps) {
   const router = useRouter();
   const [navigationPending, startNavigation] = useTransition();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [dialog, setDialog] = useState<DialogState>(null);
+  const [dialog, setDialog] = useState<DialogState>(() => props.resendReview
+    ? { type: "review", guestIds: [props.resendReview.guestId], resend: true }
+    : null);
   const [actionPending, setActionPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => props.resendReviewRequested && !props.resendReview
+    ? "Resend is unavailable. Check the guest’s current invitation status."
+    : null);
   const [notice, setNotice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -152,6 +161,13 @@ export function InvitationHub(props: HubProps) {
     guestType: props.query.guestType ?? "",
     eventId: props.query.eventId ?? "",
   });
+
+  useEffect(() => {
+    if (!props.resendReviewRequested) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("reviewResend");
+    window.history.replaceState(window.history.state, "", url);
+  }, [props.resendReviewRequested]);
 
   useEffect(() => {
     if (!notice && !error) return;
@@ -179,8 +195,7 @@ export function InvitationHub(props: HubProps) {
     startNavigation(() => router.push(href, { scroll: false }));
   }
 
-  function submitFilters(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submitFilters() {
     setSelected(new Set());
     navigate(
       queryHref(props.query, {
@@ -341,7 +356,7 @@ export function InvitationHub(props: HubProps) {
 
   return (
     <main className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
-      <header className="flex flex-col justify-between gap-5 md:flex-row md:items-center">
+      <header className="flex flex-col justify-between gap-5 md:flex-row md:items-start">
         <div>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="font-headline-lg text-4xl font-normal tracking-tight text-primary sm:text-5xl">
@@ -367,24 +382,27 @@ export function InvitationHub(props: HubProps) {
             Send personalized wedding invitations and manage each guest&apos;s private invitation access.
           </p>
         </div>
-        <div className="flex flex-wrap gap-3">
-          <Link
-            href="/app/invitations/preview"
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-outline-variant bg-white px-4 text-sm font-semibold text-on-surface shadow-sm hover:bg-surface-container-low"
-          >
-            <UiIcon name="eye" className="h-4 w-4" />Preview email template
-          </Link>
-          <button
-            type="button"
-            disabled={!props.summary.eligibleToSend}
-            onClick={() => {
-              setSelected(new Set(props.eligibleGuestIds));
-              document.getElementById("invitation-directory")?.scrollIntoView({ behavior: "smooth" });
-            }}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-on-primary shadow-md hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <UiIcon name="send" className="h-4 w-4" />Send invitations
-          </button>
+        <div className="flex flex-col items-start gap-3 md:items-end">
+          <InvitationWorkspaceTabs active="delivery" />
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:gap-3">
+            <Link
+              href="/app/invitations/preview"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-outline-variant bg-white px-3 text-xs font-semibold text-on-surface shadow-sm hover:bg-surface-container-low sm:px-4 sm:text-sm"
+            >
+              <UiIcon name="eye" className="h-4 w-4" />Preview email template
+            </Link>
+            <button
+              type="button"
+              disabled={!props.summary.eligibleToSend}
+              onClick={() => {
+                setSelected(new Set(props.eligibleGuestIds));
+                document.getElementById("invitation-directory")?.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-xs font-semibold text-on-primary shadow-md hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-50 sm:px-5 sm:text-sm"
+            >
+              <UiIcon name="send" className="h-4 w-4" />Send invitations
+            </button>
+          </div>
         </div>
       </header>
 
@@ -448,33 +466,18 @@ export function InvitationHub(props: HubProps) {
           </div>
         ) : null}
 
-        <form onSubmit={submitFilters} className="grid gap-3 border-b border-outline-variant/60 p-4 lg:grid-cols-[minmax(14rem,1fr)_12rem_12rem_12rem_auto]">
-          <label className="relative">
-            <span className="sr-only">Search guests</span>
-            <UiIcon name="search" className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-outline" />
-            <input
-              value={filters.q}
-              onChange={(event) => setFilters((value) => ({ ...value, q: event.target.value }))}
-              placeholder="Search by guest, family, or email"
-              className="min-h-10 w-full rounded-xl border border-outline-variant bg-surface-container-low pl-10 pr-3 text-sm outline-none focus:border-primary"
-            />
-          </label>
-          <FilterSelect value={filters.status} onChange={(value) => setFilters((current) => ({ ...current, status: value }))} label="All statuses">
-            {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </FilterSelect>
-          <FilterSelect value={filters.guestType} onChange={(value) => setFilters((current) => ({ ...current, guestType: value }))} label="All guest types">
-            <option value="INDIVIDUAL">Individuals</option><option value="FAMILY">Families</option>
-          </FilterSelect>
-          <FilterSelect value={filters.eventId} onChange={(value) => setFilters((current) => ({ ...current, eventId: value }))} label="All ceremonies">
-            {props.events.map((event) => <option key={event.id} value={event.id}>{event.title}</option>)}
-          </FilterSelect>
-          <div className="flex gap-2">
-            <button type="submit" className="min-h-10 flex-1 rounded-xl bg-primary px-4 text-sm font-semibold text-on-primary">Apply</button>
-            <button type="button" onClick={() => { setSelected(new Set()); setFilters({ q: "", status: "", guestType: "", eventId: "" }); navigate("/app/invitations"); }} title="Reset filters" aria-label="Reset filters" className="flex h-10 w-10 items-center justify-center rounded-xl border border-outline-variant bg-white text-on-surface-variant hover:text-primary">
-              <UiIcon name="refresh" className="h-4 w-4" />
-            </button>
-          </div>
-        </form>
+        <ResponsiveDirectoryFilters
+          title="Filter invitations"
+          search={{ value: filters.q, onChange: (value) => setFilters((current) => ({ ...current, q: value })), placeholder: "Search by guest, family, or email" }}
+          fields={[
+            { label: "Delivery status", value: filters.status, onChange: (value) => setFilters((current) => ({ ...current, status: value })), options: [{ value: "", label: "All statuses" }, ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))] },
+            { label: "Guest type", value: filters.guestType, onChange: (value) => setFilters((current) => ({ ...current, guestType: value })), options: [{ value: "", label: "All guest types" }, { value: "INDIVIDUAL", label: "Individuals" }, { value: "FAMILY", label: "Families" }] },
+            { label: "Ceremony", value: filters.eventId, onChange: (value) => setFilters((current) => ({ ...current, eventId: value })), options: [{ value: "", label: "All ceremonies" }, ...props.events.map((event) => ({ value: event.id, label: event.title }))] },
+          ]}
+          pending={navigationPending}
+          onApply={submitFilters}
+          onClear={() => { setSelected(new Set()); setFilters({ q: "", status: "", guestType: "", eventId: "" }); navigate("/app/invitations"); }}
+        />
 
         <div className="hidden overflow-x-auto lg:block">
           <table className="w-full border-collapse text-left">
@@ -517,7 +520,9 @@ export function InvitationHub(props: HubProps) {
           count={dialog.guestIds.length}
           resend={dialog.resend}
           retryCount={dialog.guestIds.filter((guestId) => props.retryableGuestIds.includes(guestId)).length}
-          selectedItems={props.items.filter((item) => dialog.guestIds.includes(item.guestId))}
+          selectedItems={props.resendReview && dialog.guestIds.length === 1 && dialog.guestIds[0] === props.resendReview.guestId
+            ? [props.resendReview]
+            : props.items.filter((item) => dialog.guestIds.includes(item.guestId))}
           pending={actionPending}
           onClose={() => setDialog(null)}
           onConfirm={() => createCampaign(dialog.guestIds, dialog.resend)}
@@ -539,10 +544,6 @@ function Metric({ label, value, total, helper, icon, accent = "default", wide = 
 
 function percentage(value: number, total: number) {
   return total ? Math.round((value / total) * 1000) / 10 : 0;
-}
-
-function FilterSelect({ value, onChange, label, children }: { value: string; onChange: (value: string) => void; label: string; children: React.ReactNode }) {
-  return <select value={value} onChange={(event) => onChange(event.target.value)} className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-low px-3 text-sm text-on-surface outline-none focus:border-primary"><option value="">{label}</option>{children}</select>;
 }
 
 function InvitationRow({ item, selected, selectionActive, onToggle, onDialog, onEmail, returnTo }: { item: InvitationHubItem; selected: boolean; selectionActive: boolean; onToggle: () => void; onDialog: (dialog: DialogState) => void; onEmail: (item: InvitationHubItem) => void; returnTo: string }) {
@@ -579,7 +580,13 @@ function Ceremonies({ item }: { item: InvitationHubItem }) {
 
 function Status({ item }: { item: InvitationHubItem }) {
   const detail = item.deliveryStatus === "FAILED" ? friendlyFailureMessage(item.latestError) : item.deliveryStatus === "SENT" ? formatSentAt(item.lastSentAt) : item.deliveryStatus === "REVOKED" ? "Invitation access is inactive" : item.deliveryStatus === "MISSING_EMAIL" ? "Add an email to send" : item.deliveryStatus === "NEEDS_EVENTS" ? "Assign at least one ceremony before sending" : item.deliveryStatus === "RESTORED" ? "Previous link revoked. New link not sent." : item.deliveryStatus === "SENDING" ? "Campaign progress is saved" : "Ready to send";
-  return <div><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${statusClass(item.deliveryStatus)}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{statusLabels[item.deliveryStatus]}</span><p className="mt-1.5 max-w-48 text-xs leading-5 text-on-surface-variant">{detail}</p></div>;
+  return <div><span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${statusClass(item.deliveryStatus)}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{statusLabels[item.deliveryStatus]}</span><p className="mt-1.5 max-w-48 text-xs leading-5 text-on-surface-variant">{detail}</p>
+    {item.ceremoniesChangedSinceLastSend ? (
+      <span className="mt-1.5 inline-flex max-w-48 rounded-lg bg-amber-50 px-2 py-1 text-xs font-semibold leading-snug text-amber-900">
+        Ceremonies changed since last send
+      </span>
+    ) : null}
+  </div>;
 }
 
 function Actions({ item, selected, selectionActive, onDialog, onEmail, returnTo }: { item: InvitationHubItem; selected: boolean; selectionActive: boolean; onDialog: (dialog: DialogState) => void; onEmail: (item: InvitationHubItem) => void; returnTo: string }) {
@@ -652,7 +659,9 @@ function ReviewDialog({ count, resend, retryCount, selectedItems, pending, onClo
   return <DialogFrame title={title} eyebrow="Final review" onClose={onClose} actions={<><button type="button" disabled={pending} onClick={onClose} className="min-h-10 rounded-xl px-4 text-sm font-semibold text-on-surface-variant">Cancel</button><button type="button" disabled={pending} onClick={onConfirm} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-on-primary disabled:opacity-60">{pending ? <><LoadingSpinner className="h-4 w-4" />Preparing…</> : <><UiIcon name="send" className="h-4 w-4" />{actionLabel}</>}</button></>}>
     <div className="rounded-xl bg-surface-container-low p-4 text-sm leading-6 text-on-surface-variant">Each recipient receives only the ceremonies assigned to their guest profile. Invitation links remain private and are never displayed in the organizer interface.</div>
     {single ? <SingleInvitationReview item={single} /> : <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"><ReviewMetric label="Recipients" value={String(count)} /><ReviewMetric label="First sends" value={String(Math.max(count - retryCount, 0))} /><ReviewMetric label="Failed retries" value={String(retryCount)} /><ReviewMetric label="Ceremony access" value="Assigned only" /></div>}
-    {single?.deliveryStatus === "SENT" ? <p className="mt-4 rounded-xl bg-primary-fixed/45 p-3 text-sm text-on-primary-fixed-variant">The existing private link remains active and will be emailed again. Last sent {formatSentAt(single.lastSentAt)}.</p> : single?.deliveryStatus === "FAILED" ? <p className="mt-4 rounded-xl bg-error-container/45 p-3 text-sm text-on-error-container">The failed delivery will be attempted again using the email address shown above.</p> : single?.deliveryStatus === "RESTORED" ? <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">The previously revoked link remains invalid. This sends the newly restored private link.</p> : !single && resend ? <p className="mt-4 rounded-xl bg-primary-fixed/45 p-3 text-sm text-on-primary-fixed-variant">Failed deliveries will be attempted again. Any selected unsent or restored recipients will receive their current private invitation link.</p> : null}
+    {single?.deliveryStatus === "SENT" ? <p className="mt-4 rounded-xl bg-primary-fixed/45 p-3 text-sm text-on-primary-fixed-variant">{single.ceremoniesChangedSinceLastSend
+      ? "This email will include the current ceremony list. The existing private link stays active."
+      : <>The existing private link remains active and will be emailed again. Last sent {formatSentAt(single.lastSentAt)}.</>}</p> : single?.deliveryStatus === "FAILED" ? <p className="mt-4 rounded-xl bg-error-container/45 p-3 text-sm text-on-error-container">The failed delivery will be attempted again using the email address shown above.</p> : single?.deliveryStatus === "RESTORED" ? <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">The previously revoked link remains invalid. This sends the newly restored private link.</p> : !single && resend ? <p className="mt-4 rounded-xl bg-primary-fixed/45 p-3 text-sm text-on-primary-fixed-variant">Failed deliveries will be attempted again. Any selected unsent or restored recipients will receive their current private invitation link.</p> : null}
   </DialogFrame>;
 }
 

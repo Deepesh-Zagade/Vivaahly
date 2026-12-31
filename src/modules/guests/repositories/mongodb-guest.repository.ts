@@ -8,6 +8,7 @@ import {
   type MongoClient,
   type WithId,
 } from "mongodb";
+import { hasUnsentCeremonyChanges, sameCeremonySet } from "@/modules/guest-invitations/guest-invitation.delivery";
 import {
   GuestEventNotFoundError,
   type CreateGuestRecord,
@@ -47,6 +48,7 @@ type GuestInvitationDocument = {
   accessKey: string;
   status: "ACTIVE" | "REVOKED";
   lastSentAt?: Date;
+  lastSentEventIds?: ObjectId[];
   revokedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -269,7 +271,7 @@ export class MongoGuestRepository implements GuestRepository {
     if (!ObjectId.isValid(weddingId) || !ObjectId.isValid(guestId)) return null;
     const weddingObjectId = new ObjectId(weddingId);
     const guestObjectId = new ObjectId(guestId);
-    const [guest, assignments] = await Promise.all([
+    const [guest, assignments, invitation] = await Promise.all([
       this.guests.findOne({
         _id: guestObjectId,
         weddingId: weddingObjectId,
@@ -283,6 +285,10 @@ export class MongoGuestRepository implements GuestRepository {
         })
         .sort({ createdAt: 1, _id: 1 })
         .toArray(),
+      this.invitations.findOne(
+        { weddingId: weddingObjectId, guestId: guestObjectId, status: "ACTIVE" },
+        { projection: { status: 1, lastSentAt: 1, lastSentEventIds: 1 } },
+      ),
     ]);
     if (!guest) return null;
     const assignedEventIds = assignments.map((assignment) => assignment.eventId);
@@ -306,6 +312,7 @@ export class MongoGuestRepository implements GuestRepository {
       eventIds: assignments
         .map((assignment) => assignment.eventId.toHexString())
         .filter((eventId) => activeEventIds.has(eventId)),
+      ceremoniesChangedSinceLastSend: hasUnsentCeremonyChanges(invitation, activeEventIds),
     };
   }
 
@@ -380,22 +387,21 @@ export class MongoGuestRepository implements GuestRepository {
     eventIds: string[],
     updatedAt: Date,
   ) {
-    if (!ObjectId.isValid(weddingId) || !ObjectId.isValid(guestId)) return false;
+    if (!ObjectId.isValid(weddingId) || !ObjectId.isValid(guestId)) return null;
     const session = this.client.startSession();
     const weddingObjectId = new ObjectId(weddingId);
     const guestObjectId = new ObjectId(guestId);
     const desiredIds = eventIds.map((id) => new ObjectId(id));
-    let updated = false;
 
     try {
-      await session.withTransaction(async () => {
+      return await session.withTransaction(async () => {
         const guest = await this.guests.findOne(
           { _id: guestObjectId, weddingId: weddingObjectId, status: "ACTIVE" },
           { session, projection: { _id: 1 } },
         );
         const invitation = await this.invitations.findOne(
           { weddingId: weddingObjectId, guestId: guestObjectId, status: "ACTIVE" },
-          { session, projection: { _id: 1 } },
+          { session, projection: { _id: 1, lastSentAt: 1, lastSentEventIds: 1 } },
         );
         const validEventCount = desiredIds.length
           ? await this.events.countDocuments(
@@ -423,7 +429,7 @@ export class MongoGuestRepository implements GuestRepository {
               .toArray()
           : [];
 
-        if (!guest || !invitation) return;
+        if (!guest || !invitation) return null;
         if (validEventCount !== desiredIds.length) {
           throw new GuestEventNotFoundError();
         }
@@ -434,6 +440,26 @@ export class MongoGuestRepository implements GuestRepository {
         );
         const currentByEvent = new Map(
           current.map((record) => [record.eventId.toHexString(), record]),
+        );
+        const previousEventIds = current
+          .filter((record) =>
+            record.invitationStatus === "ACTIVE" && editableEventIds.has(record.eventId.toHexString()),
+          )
+          .map((record) => record.eventId);
+        const previous = new Set(previousEventIds.map((id) => id.toHexString()));
+        if (sameCeremonySet(previous, desired)) return { invitationNeedsResend: false };
+
+        // For older sends without a stored list, use the active set just before its first edit.
+        const lastSentEventIds = invitation.lastSentEventIds ?? previousEventIds;
+        await this.invitations.updateOne(
+          { _id: invitation._id },
+          {
+            $set: {
+              updatedAt,
+              ...(invitation.lastSentAt && !invitation.lastSentEventIds ? { lastSentEventIds } : {}),
+            },
+          },
+          { session },
         );
 
         const removals = current
@@ -494,12 +520,16 @@ export class MongoGuestRepository implements GuestRepository {
             );
           }
         }
-        updated = true;
+        return {
+          invitationNeedsResend: Boolean(
+            invitation.lastSentAt &&
+              !sameCeremonySet(new Set(lastSentEventIds.map((id) => id.toHexString())), desired),
+          ),
+        };
       });
     } finally {
       await session.endSession();
     }
-    return updated;
   }
 
   async softRemoveWithAccess(
@@ -634,6 +664,10 @@ export async function ensureGuestIndexes(database: Db) {
     eventInvitations.createIndex(
       { weddingId: 1, guestId: 1, invitationStatus: 1 },
       { name: "idx_guest_event_invitations_guest" },
+    ),
+    eventInvitations.createIndex(
+      { weddingId: 1, eventId: 1, rsvpStatus: 1, invitationStatus: 1 },
+      { name: "idx_guest_event_invitations_rsvp_status" },
     ),
   ]);
 }

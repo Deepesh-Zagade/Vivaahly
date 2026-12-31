@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { classifyCampaignRecipientEligibility } from "@/modules/guest-invitations/guest-invitation.delivery";
+import { classifyCampaignRecipientEligibility, sameCeremonySet } from "@/modules/guest-invitations/guest-invitation.delivery";
 
 describe("classifyCampaignRecipientEligibility", () => {
+  it("treats a one-for-one ceremony swap as an invitation change", () => {
+    expect(sameCeremonySet(new Set(["haldi", "reception"]), new Set(["haldi", "engagement"]))).toBe(false);
+    expect(sameCeremonySet(new Set(["haldi", "reception"]), new Set(["reception", "haldi"]))).toBe(true);
+  });
+
   it("keeps a pending recipient away from delivery when all assigned ceremonies are inactive", () => {
     const result = classifyCampaignRecipientEligibility(
       [{ recipientId: "recipient-1", guestId: "guest-1", invitationId: "invitation-1" }],

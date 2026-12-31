@@ -52,7 +52,12 @@ function eventAssignment(
 }
 
 describe("Mongo guest editable event assignments", () => {
-  it("excludes assignments to deleted events from guest edit data", async () => {
+  it.each([
+    { state: "pending resend", lastSend: "different", expected: true },
+    { state: "successfully resent", lastSend: "current", expected: false },
+    { state: "revoked invitation", lastSend: "inactive", expected: false },
+    { state: "legacy send without a ceremony snapshot", lastSend: "unknown", expected: false },
+  ] as const)("reads the active ceremonies for a $state", async ({ lastSend, expected }) => {
     const weddingId = new ObjectId();
     const guest = guestDocument(weddingId);
     const activeEventId = new ObjectId();
@@ -74,11 +79,20 @@ describe("Mongo guest editable event assignments", () => {
     const eventInvitations = {
       find: vi.fn().mockReturnValue(assignmentCursor),
     };
+    const invitations = {
+      findOne: vi.fn().mockResolvedValue(lastSend === "inactive" ? null : {
+        status: "ACTIVE",
+        lastSentAt: guest.createdAt,
+        lastSentEventIds: lastSend === "different" ? [deletedEventId, activeEventId]
+          : lastSend === "current" ? [activeEventId] : undefined,
+      }),
+    };
     const events = { find: vi.fn().mockReturnValue(activeEventCursor) };
     const database = {
       collection: vi.fn((name: string) => {
         if (name === "guests") return guests;
         if (name === "guestEventInvitations") return eventInvitations;
+        if (name === "guestInvitations") return invitations;
         if (name === "events") return events;
         return {};
       }),
@@ -91,6 +105,11 @@ describe("Mongo guest editable event assignments", () => {
     );
 
     expect(details?.eventIds).toEqual([activeEventId.toHexString()]);
+    expect(details?.ceremoniesChangedSinceLastSend).toBe(expected);
+    expect(invitations.findOne).toHaveBeenCalledWith(
+      { weddingId, guestId: guest._id, status: "ACTIVE" },
+      { projection: { status: 1, lastSentAt: 1, lastSentEventIds: 1 } },
+    );
     expect(events.find).toHaveBeenCalledWith(
       {
         _id: { $in: [deletedEventId, activeEventId] },
@@ -131,6 +150,7 @@ describe("Mongo guest editable event assignments", () => {
     const guests = { findOne: vi.fn().mockResolvedValue({ _id: guest._id }) };
     const invitations = {
       findOne: vi.fn().mockResolvedValue({ _id: guestInvitationId }),
+      updateOne: vi.fn(),
     };
     const eventInvitations = {
       find: vi.fn().mockReturnValue(currentCursor),
@@ -161,8 +181,13 @@ describe("Mongo guest editable event assignments", () => {
         [activeEventId.toHexString(), newlySelectedEventId.toHexString()],
         now,
       ),
-    ).resolves.toBe(true);
+    ).resolves.toEqual({ invitationNeedsResend: false });
 
+    expect(invitations.updateOne).toHaveBeenCalledWith(
+      { _id: guestInvitationId },
+      { $set: { updatedAt: now } },
+      { session: expect.any(Object) },
+    );
     expect(eventInvitations.updateMany).not.toHaveBeenCalled();
     expect(eventInvitations.insertOne).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -175,4 +200,96 @@ describe("Mongo guest editable event assignments", () => {
       { session: expect.any(Object) },
     );
   });
+
+  it.each(["legacy invitation", "recorded send", "reverted set", "unchanged set"])(
+    "compares the saved and last-sent ceremonies for a %s",
+    async (scenario) => {
+      const now = new Date("2026-11-18T09:00:00.000Z");
+      const weddingId = new ObjectId();
+      const guest = guestDocument(weddingId);
+      const invitationId = new ObjectId();
+      const removedEventId = new ObjectId();
+      const retainedEventId = new ObjectId();
+      const addedEventId = new ObjectId();
+      const previousEventIds = [removedEventId, retainedEventId];
+      const unchanged = scenario === "unchanged set";
+      const desiredEventIds = [retainedEventId, unchanged ? removedEventId : addedEventId];
+      const removed = {
+        ...eventAssignment(weddingId, guest._id, removedEventId),
+        rsvpStatus: "ATTENDING",
+        attendeeCount: 3,
+      };
+      const retained = {
+        ...eventAssignment(weddingId, guest._id, retainedEventId),
+        rsvpStatus: "NOT_ATTENDING",
+      };
+      const legacy = scenario === "legacy invitation";
+      const reverting = scenario === "reverted set";
+      const invitations = {
+        findOne: vi.fn().mockResolvedValue({
+          _id: invitationId,
+          lastSentAt: guest.createdAt,
+          ...(legacy ? {} : { lastSentEventIds: reverting ? desiredEventIds : previousEventIds }),
+        }),
+        updateOne: vi.fn(),
+      };
+      const eventInvitations = {
+        find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([removed, retained]) }),
+        updateMany: vi.fn(),
+        updateOne: vi.fn(),
+        insertOne: vi.fn(),
+      };
+      const collections = {
+        guests: { findOne: vi.fn().mockResolvedValue(guest) },
+        guestInvitations: invitations,
+        guestEventInvitations: eventInvitations,
+        events: {
+          countDocuments: vi.fn().mockResolvedValue(2),
+          find: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue(previousEventIds.map((_id) => ({ _id }))),
+          }),
+        },
+      };
+      const database = {
+        collection: vi.fn((name: keyof typeof collections) => collections[name]),
+      } as unknown as Db;
+      const { client, session } = transactionalClient();
+      const repository = new MongoGuestRepository(client, database);
+
+      const saved = await repository.replaceEventAssignments(
+        weddingId.toHexString(),
+        guest._id.toHexString(),
+        desiredEventIds.map((id) => id.toHexString()),
+        now,
+      );
+
+      expect(saved).toEqual({ invitationNeedsResend: !reverting && !unchanged });
+      if (unchanged) {
+        expect(invitations.updateOne).not.toHaveBeenCalled();
+        expect(eventInvitations.updateMany).not.toHaveBeenCalled();
+        expect(eventInvitations.insertOne).not.toHaveBeenCalled();
+        return;
+      }
+      expect(invitations.updateOne).toHaveBeenCalledWith(
+        { _id: invitationId },
+        { $set: { updatedAt: now, ...(legacy ? { lastSentEventIds: previousEventIds } : {}) } },
+        { session },
+      );
+      expect(eventInvitations.updateMany).toHaveBeenCalledWith(
+        { _id: { $in: [removed._id] } },
+        { $set: { invitationStatus: "REMOVED", removedAt: now, updatedAt: now } },
+        { session },
+      );
+      expect(eventInvitations.updateOne).not.toHaveBeenCalled();
+      expect(eventInvitations.insertOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventId: addedEventId,
+          invitationStatus: "ACTIVE",
+          rsvpStatus: "AWAITING_RESPONSE",
+          attendeeCount: null,
+        }),
+        { session },
+      );
+    },
+  );
 });

@@ -38,7 +38,7 @@ export interface GuestRepository {
     guestId: string,
     eventIds: string[],
     updatedAt: Date,
-  ): Promise<boolean>;
+  ): Promise<{ invitationNeedsResend: boolean } | null>;
   softRemoveWithAccess(
     weddingId: string,
     guestId: string,

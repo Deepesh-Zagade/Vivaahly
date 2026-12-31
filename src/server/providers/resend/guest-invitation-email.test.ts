@@ -37,11 +37,21 @@ describe("renderGuestInvitationEmail", () => {
 
     expect(email.subject).toContain("Anant & Radhika");
     expect(email.text).toContain("Sangeet & Musical Evening");
-    expect(email.html).toContain("Royal Courtyard");
-    expect(email.html).toContain("View wedding invitation");
+    expect(email.html).not.toContain("Royal Courtyard");
+    expect(email.text).not.toContain("Festive Indian");
+    expect(email.html).toContain("14 February 2027");
+    expect(email.html).toContain("View invitation &amp; RSVP");
+    expect(email.html.indexOf("View invitation &amp; RSVP")).toBeLessThan(email.html.indexOf("Sangeet &amp; Musical Evening"));
     expect(email.html).toContain("https://vivaahly.bond/i/private-access-key");
     expect(email.html).toContain('src="https://vivaahly.bond/brand/vivaahly-mark.png"');
     expect(email.html).not.toContain("RSVP now");
+  });
+
+  it("keeps the email preview free of a live invitation link", () => {
+    const email = renderGuestInvitationEmail({ ...input, invitationUrl: null });
+    expect(email.html).toContain("View invitation &amp; RSVP");
+    expect(email.html).not.toContain("href=");
+    expect(email.html).not.toContain(input.accessKey);
   });
 
   it("escapes organizer-entered and guest-entered content", () => {

@@ -95,6 +95,7 @@ export class GuestService {
         this.now(),
       );
       if (!updated) throw notFoundError("Wedding guest not found.");
+      return updated;
     } catch (error) {
       if (error instanceof GuestEventNotFoundError) {
         throw validationError(error.message, {

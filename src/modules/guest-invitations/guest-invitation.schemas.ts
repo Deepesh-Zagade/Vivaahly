@@ -13,6 +13,7 @@ export const invitationListQuerySchema = z.object({
 });
 
 export const createInvitationCampaignSchema = z.object({
+  campaignType: z.enum(["GUEST_INVITATION", "RSVP_REMINDER"]).default("GUEST_INVITATION"),
   guestIds: z.array(z.string().trim().min(1)).min(1).max(1_000),
   resend: z.boolean().default(false),
 });
@@ -27,6 +28,4 @@ export const campaignRecipientQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
 });
 
-export type CreateInvitationCampaignInput = z.infer<
-  typeof createInvitationCampaignSchema
->;
+export type CreateInvitationCampaignInput = z.input<typeof createInvitationCampaignSchema>;

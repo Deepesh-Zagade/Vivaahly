@@ -1,19 +1,5 @@
-import { EB_Garamond, Plus_Jakarta_Sans } from "next/font/google";
 import Link from "next/link";
 import { Brand } from "@/components/brand";
-
-const editorial = EB_Garamond({
-  subsets: ["latin"],
-  style: ["normal", "italic"],
-  display: "swap",
-  variable: "--font-editorial",
-});
-
-const interfaceFont = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-interface",
-});
 
 function BackArrowIcon() {
   return (
@@ -36,7 +22,7 @@ function BackArrowIcon() {
 
 export default function AuthLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <div className={`${editorial.variable} ${interfaceFont.variable} auth-page flex flex-col`}>
+    <div className="auth-page flex flex-col">
       <header className="z-20 border-b border-surface-container-highest bg-surface/90 backdrop-blur-xl">
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-margin-mobile md:px-margin">
           <Brand />

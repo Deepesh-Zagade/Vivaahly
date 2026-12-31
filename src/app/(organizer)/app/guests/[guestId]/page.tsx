@@ -42,11 +42,36 @@ export default async function GuestDetailsPage({ params, searchParams }: { param
     (await getWeddingService()).getWeddingForOrganizer(organizer.membership),
   ]);
   const invitedEvents = events.filter((event) => details.eventIds.includes(event.id));
-  const notice = parseNotice(query.notice);
+  const savedNotice = parseNotice(query.notice);
+  const notice = details.ceremoniesChangedSinceLastSend
+    ? "guest-ceremonies-updated"
+    : savedNotice === "guest-ceremonies-updated" ? "guest-updated" : savedNotice;
   const guest = details.guest;
   const returnTo = normalizeGuestDirectoryReturnTo(query.returnTo);
   const returningToInvitations = returnTo.startsWith("/app/invitations");
   const editHref = buildGuestEditHref(guest.id, returnTo);
+  const invitationReview = new URL(
+    returningToInvitations ? returnTo : "/app/invitations",
+    "https://vivaahly.local",
+  );
+  invitationReview.searchParams.set("reviewResend", guest.id);
+  const showInvitationUpdate = notice === "guest-ceremonies-updated";
+  const invitationUpdateTitle = savedNotice === "guest-ceremonies-updated"
+    ? undefined
+    : savedNotice === "guest-updated" ? "Guest details updated successfully." : "Invitation update pending.";
+  const invitationUpdate = showInvitationUpdate
+    ? {
+        title: invitationUpdateTitle,
+        ...(!invitedEvents.length ? { detail: "Assign an active ceremony before resending the invitation." }
+          : !guest.primaryContact.email ? { detail: "Add an email address before resending the invitation." }
+          : {
+              detail: invitationUpdateTitle
+                ? "Resend the invitation to let this guest know about the ceremony changes."
+                : undefined,
+              resendHref: invitationReview.pathname + invitationReview.search,
+            }),
+      }
+    : {};
   const invitedEventDays = new Map<string, number>();
   for (const event of events) {
     const day = formatEventDay(event.startAt, wedding.timezone);
@@ -55,7 +80,7 @@ export default async function GuestDetailsPage({ params, searchParams }: { param
 
   return (
     <main className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
-      {notice ? <GuestSuccessNotice notice={notice} /> : null}
+      {notice ? <GuestSuccessNotice key={notice} notice={notice} {...invitationUpdate} /> : null}
       <Link href={returnTo} className="group inline-flex min-h-10 items-center gap-2 text-label-md font-semibold text-on-surface-variant transition-colors hover:text-primary"><UiIcon name="arrow-left" className="h-[18px] w-[18px] transition-transform group-hover:-translate-x-0.5" />{returningToInvitations ? "Back to Guest Invitations" : "Back to Wedding Guests"}</Link>
 
       <header className="mt-2 border-b border-outline-variant/60 pb-4">
@@ -117,4 +142,4 @@ function DetailCard({ title, icon, action, children }: { title: string; icon: "u
 function DetailItem({ label, value, secondary, muted = false }: { label: string; value: string; secondary?: string; muted?: boolean }) { return <div className="rounded-xl bg-surface-container-low p-3"><p className="text-[10px] font-semibold uppercase tracking-wider text-outline">{label}</p><p className={`mt-1 break-words text-body-md font-semibold ${muted ? "italic text-outline" : "text-on-surface"}`}>{value}</p>{secondary ? <p lang="mr" className="mt-0.5 text-body-sm text-on-surface-variant">{secondary}</p> : null}</div>; }
 function EmptyBlock({ text }: { text: string }) { return <p className="rounded-xl border border-dashed border-outline-variant bg-surface-container-low p-4 text-center text-body-sm text-on-surface-variant">{text}</p>; }
 function formatGuestCreatedAt(value: Date) { return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" }).format(value); }
-function parseNotice(value: string | string[] | undefined): GuestNotice | undefined { const notice = Array.isArray(value) ? value[0] : value; return notice === "guest-created" || notice === "guest-updated" ? notice : undefined; }
+function parseNotice(value: string | string[] | undefined): GuestNotice | undefined { const notice = Array.isArray(value) ? value[0] : value; return notice === "guest-created" || notice === "guest-updated" || notice === "guest-ceremonies-updated" ? notice : undefined; }
