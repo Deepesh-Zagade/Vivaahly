@@ -37,6 +37,8 @@ Stage only intended files. Never commit `.env*`, credentials, or generated chang
 
 Wait for Vercel to finish, then validate `https://qa.vivaahly.bond` in a fresh browser session.
 
+Before deploying the guest invitation and RSVP limiter, use the existing `pnpm db:indexes` command against the intended environment's database. Verify `guestRateLimits.ttl_guest_rate_limits` is a TTL index on `expiresAt` with `expireAfterSeconds: 0`. Each environment uses its own MongoDB counters. The limiter uses the client address supplied by Vercel and needs no additional provider or secret.
+
 ## 2. QA to Production
 
 After QA approval:

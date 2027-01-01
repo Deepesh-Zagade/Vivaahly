@@ -4,6 +4,7 @@ import { ensureOrganizerIndexes } from "../src/modules/organizers/repositories/m
 import { ensureEventIndexes } from "../src/modules/events/repositories/mongodb-event.repository";
 import { ensureGuestIndexes } from "../src/modules/guests/repositories/mongodb-guest.repository";
 import { ensureGuestInvitationIndexes } from "../src/modules/guest-invitations/repositories/mongodb-guest-invitation.repository";
+import { ensureGuestRateLimitIndexes } from "../src/server/security/guest-rate-limit";
 import {
   closeMongoClient,
   getMongoDatabase,
@@ -18,6 +19,7 @@ async function main() {
     ensureEventIndexes(database),
     ensureGuestIndexes(database),
     ensureGuestInvitationIndexes(database),
+    ensureGuestRateLimitIndexes(database),
   ]);
   console.info("Vivaahly authentication, wedding, organizer, event, guest, and invitation-delivery indexes are ready.");
 }

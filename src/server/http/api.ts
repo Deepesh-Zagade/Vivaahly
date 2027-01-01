@@ -20,10 +20,9 @@ type ApiErrorContext = {
 };
 
 function safePathname(request: Request) {
-  return new URL(request.url).pathname.replace(
-    /\/api\/v1\/organizer-invitations\/access\/[^/]+/g,
-    "/api/v1/organizer-invitations/access/[token]",
-  );
+  return new URL(request.url).pathname
+    .replace(/\/api\/v1\/organizer-invitations\/access\/[^/]+/g, "/api/v1/organizer-invitations/access/[token]")
+    .replace(/^\/i\/[^/]+/, "/i/[accessKey]");
 }
 
 export function getRequestId(request: Request) {
@@ -81,6 +80,12 @@ export function apiErrorResponse(
   const durationMs = context ? Date.now() - context.startedAt : undefined;
 
   if (error instanceof ApplicationError) {
+    const headers = new Headers({ "x-request-id": requestId });
+    const retryAfter = error.details?.retryAfterSeconds;
+    if (error.code === "RATE_LIMITED" && typeof retryAfter === "number") {
+      headers.set("retry-after", String(retryAfter));
+      headers.set("cache-control", "no-store");
+    }
     return NextResponse.json(
       {
         error: {
@@ -92,7 +97,7 @@ export function apiErrorResponse(
       },
       {
         status: error.status,
-        headers: { "x-request-id": requestId },
+        headers,
       },
     );
   }

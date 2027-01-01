@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: "security",
   },
+  logging: { incomingRequests: { ignore: [/^\/i\//] } },
   poweredByHeader: false,
 };
 

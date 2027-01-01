@@ -114,21 +114,29 @@ export function GuestRsvp({
           body: JSON.stringify({ accessKey, rsvpStatus: draft.status, attendeeCount }),
         });
         if (response.ok) return null;
+        if (response.status === 429) {
+          const retryAfter = Number(response.headers.get("retry-after"));
+          return {
+            message: "Wait before trying this response again.",
+            retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 60,
+          };
+        }
         const body = (await response.json()) as { error?: { message?: string } };
-        return body.error?.message || "This response could not be saved. Please try again.";
+        return { message: body.error?.message || "This response could not be saved. Please try again." };
       }));
       const updated = { ...saved };
       const failed: Record<string, string> = {};
       let successes = 0;
+      let retryAfter = 0;
       attempts.forEach((attempt, index) => {
         const { eventId, draft } = changes[index];
         if (attempt.status === "fulfilled" && attempt.value === null) {
           updated[eventId] = draft;
           successes += 1;
         } else {
-          failed[eventId] = attempt.status === "fulfilled"
-            ? attempt.value ?? "This response could not be saved. Please try again."
-            : "We couldn't reach Vivaahly. Try again.";
+          const failure = attempt.status === "fulfilled" ? attempt.value : null;
+          failed[eventId] = failure?.message ?? "We couldn't reach Vivaahly. Try again.";
+          retryAfter = Math.max(retryAfter, failure?.retryAfter ?? 0);
         }
       });
       setSaved(updated);
@@ -137,11 +145,15 @@ export function GuestRsvp({
         showView("saved");
         return;
       }
-      setSaveMessage(
-        successes
-          ? successes + (successes === 1 ? " response saved. " : " responses saved. ") + "Try saving the remaining changes again."
-          : "Your changes couldn't be saved. Check the highlighted ceremonies and try again.",
-      );
+      const savedPrefix = successes ? successes + (successes === 1 ? " response saved. " : " responses saved. ") : "";
+      if (retryAfter > 0) {
+        const unit = retryAfter === 1 ? "second" : "seconds";
+        setSaveMessage(savedPrefix + "Your remaining choices are still here. Wait about " + retryAfter + " " + unit + " and select Save responses again.");
+      } else {
+        setSaveMessage(successes
+          ? savedPrefix + "Try saving the remaining changes again."
+          : "Your changes couldn't be saved. Check the highlighted ceremonies and try again.");
+      }
       requestAnimationFrame(() => document.getElementById("rsvp-save-feedback")?.focus());
     } finally {
       setPending(false);

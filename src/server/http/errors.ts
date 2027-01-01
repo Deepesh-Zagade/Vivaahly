@@ -43,6 +43,15 @@ export function validationError(
   return new ApplicationError({ code: "VALIDATION_ERROR", status: 400, message, details });
 }
 
+export function rateLimitedError(message: string, retryAfterSeconds: number) {
+  return new ApplicationError({
+    code: "RATE_LIMITED",
+    status: 429,
+    message,
+    details: { retryAfterSeconds },
+  });
+}
+
 export function conflictError(message: string, details?: Record<string, unknown>) {
   return new ApplicationError({ code: "CONFLICT", status: 409, message, details });
 }

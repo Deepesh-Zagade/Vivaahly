@@ -2159,6 +2159,8 @@ with error code:
 RATE_LIMITED
 ```
 
+Private guest invitation entry allows 60 requests per minute per client IP. The RSVP PATCH route permits 120 per minute across all ceremonies for that IP. Both budgets are shared across application instances. A throttled invitation shows temporary wait and retry feedback. RSVP throttling returns 429 with the `Retry-After` header and `error.details.retryAfterSeconds`. Unsaved RSVP choices stay in the form.
+
 ---
 
 # 73. Logging and Request IDs
